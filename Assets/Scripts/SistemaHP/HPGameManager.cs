@@ -112,6 +112,7 @@ public class HPGameManager : MonoBehaviourPun
     private float totalGameTime;
 
     private Coroutine turnRoutine;
+    private Coroutine botRoutine;
     private Coroutine cardChoiceAutoRoutine;
     private Coroutine shakeRoutine;
     private Coroutine passRoutine;
@@ -133,6 +134,7 @@ public class HPGameManager : MonoBehaviourPun
 
         questionView?.SetGame(this);
         resultView?.SetRestartAction(ResetToLobby);
+        lobbyView?.BindAddBot(AddBot);
         SetupCardButtons();
 
         // Lobby permanece até o Photon confirmar entrada na sala (OnNetworkJoinedRoom)
@@ -168,17 +170,18 @@ public class HPGameManager : MonoBehaviourPun
         if (!PhotonNetwork.IsMasterClient) return;
 
         int seated = ActivePlayerCount();
+        int roomMax = GetRoomMaxPlayers();
 
         if (seated < minPlayers)
         {
             lobbyWaitTimer = 0f;
             photonView.RPC(nameof(RPC_SyncLobbyUI), RpcTarget.All,
-                           seated, maxPlayers, 0, false);
+                           seated, roomMax, 0, false);
             return;
         }
 
         // Sala cheia → 3s de countdown imediato
-        if (seated >= maxPlayers)
+        if (seated >= roomMax)
         {
             photonView.RPC(nameof(RPC_StartCountdown), RpcTarget.All);
             return;
@@ -200,20 +203,23 @@ public class HPGameManager : MonoBehaviourPun
         else
         {
             photonView.RPC(nameof(RPC_SyncLobbyUI), RpcTarget.All,
-                           seated, maxPlayers, Mathf.CeilToInt(remaining), true);
+                           seated, roomMax, Mathf.CeilToInt(remaining), true);
         }
     }
 
     private void RefreshLobbyView()
     {
         int seated = ActivePlayerCount();
+        int roomMax = GetRoomMaxPlayers();
         bool timerRunning = seated >= minPlayers;
         int remaining = timerRunning
             ? Mathf.CeilToInt(Mathf.Max(0f, lobbyWaitSeconds - lobbyWaitTimer))
             : 0;
 
-        lobbyView?.ShowLobby(seated, maxPlayers, remaining);
-        ShowLobbyOnQuestionBoard(seated, maxPlayers, remaining, timerRunning);
+        lobbyView?.ShowLobby(seated, roomMax, remaining);
+        bool canAddBot = phase == HPPhase.Lobby && PhotonNetwork.IsMasterClient && seated < roomMax;
+        lobbyView?.SetAddBotVisible(canAddBot, canAddBot);
+        ShowLobbyOnQuestionBoard(seated, roomMax, remaining, timerRunning);
     }
 
     private void ShowLobbyOnQuestionBoard(int seated, int max, int remaining, bool timerRunning)
@@ -275,8 +281,52 @@ public class HPGameManager : MonoBehaviourPun
     /// Chamado pelo HPNetworkManager quando o jogador entra na sala.
     public void OnNetworkJoinedRoom()
     {
+        currentTimerMax = GetConfiguredTurnTime();
         RefreshLobbyView();
         RefreshCharacterVisuals();
+    }
+
+    /// Chamado pelo HPNetworkManager quando o jogador sai da sala.
+    public void OnNetworkLeftRoom()
+    {
+        StopAllGameCoroutines();
+        phase = HPPhase.Lobby;
+        lobbyWaitTimer = 0f;
+        totalGameTime = 0f;
+        ClearPlayers();
+        actorToPlayerIndex.Clear();
+        lobbyView?.HideAll();
+        timerSystem?.StopTimer();
+        musicSystem?.StopMusic();
+        resultView?.Hide();
+        cardView?.HideChoice();
+        opChoiceView?.Hide();
+        ShowLobbyOnQuestionBoard(0, maxPlayers, 0, false);
+        RefreshAllSeats(true);
+    }
+
+    /// Adiciona um bot controlado pelo Master Client no próximo assento livre.
+    public void AddBot()
+    {
+        if (phase != HPPhase.Lobby) return;
+        if (!PhotonNetwork.IsMasterClient) return;
+        if (HPNetworkManager.Instance == null) return;
+
+        if (HPNetworkManager.Instance.TryAddBotSeat())
+        {
+            RefreshLobbyView();
+            RefreshCharacterVisuals();
+        }
+    }
+
+    /// Permite ao host iniciar a partida imediatamente sem esperar o timer do lobby.
+    public void ForceStartFromLobby()
+    {
+        if (phase != HPPhase.Lobby) return;
+        if (!PhotonNetwork.IsMasterClient) return;
+        if (ActivePlayerCount() < minPlayers) return;
+
+        photonView.RPC(nameof(RPC_StartCountdown), RpcTarget.All);
     }
 
     /// Atualiza a cor dos sprites dos personagens:
@@ -323,19 +373,37 @@ public class HPGameManager : MonoBehaviourPun
         for (int seat = 0; seat < maxPlayers; seat++)
         {
             Photon.Realtime.Player photonPlayer = GetNetworkPlayerAtSeat(seat);
-            if (photonPlayer == null) continue;
-
-            var hp = new HPPlayer
+            if (photonPlayer != null)
             {
-                Name    = photonPlayer.NickName,
-                IsLocal = photonPlayer.IsLocal,
-                Lives   = 3
-            };
-            if (seat < seatViews.Length && seatViews[seat] != null)
-                hp.View = seatViews[seat];
+                var hp = new HPPlayer
+                {
+                    Name    = photonPlayer.NickName,
+                    IsLocal = photonPlayer.IsLocal,
+                    IsBot   = false,
+                    Lives   = 3
+                };
+                if (seat < seatViews.Length && seatViews[seat] != null)
+                    hp.View = seatViews[seat];
 
-            actorToPlayerIndex[photonPlayer.ActorNumber] = seat;
-            players[seat] = hp;
+                actorToPlayerIndex[photonPlayer.ActorNumber] = seat;
+                players[seat] = hp;
+                continue;
+            }
+
+            if (IsNetworkBotSeat(seat))
+            {
+                var bot = new HPPlayer
+                {
+                    Name    = "Bot " + (seat + 1),
+                    IsLocal = false,
+                    IsBot   = true,
+                    Lives   = 3
+                };
+                if (seat < seatViews.Length && seatViews[seat] != null)
+                    bot.View = seatViews[seat];
+
+                players[seat] = bot;
+            }
         }
     }
 
@@ -359,8 +427,9 @@ public class HPGameManager : MonoBehaviourPun
 
     private void BeginGame()
     {
-        phase         = HPPhase.Playing;
-        totalGameTime = 0f;
+        phase           = HPPhase.Playing;
+        totalGameTime   = 0f;
+        currentTimerMax = GetConfiguredTurnTime();
 
         BuildPlayersFromPhoton();
         MarkNetworkGameStarted();
@@ -443,6 +512,43 @@ public class HPGameManager : MonoBehaviourPun
         timerSystem?.StartTimer(currentTimerMax);
         resolvingTurn = false;
         UpdateCardButtons();
+
+        if (player.IsBot)
+            ScheduleBotAnswer(currentTurnId);
+    }
+
+    private void ScheduleBotAnswer(int turnId)
+    {
+        if (botRoutine != null) StopCoroutine(botRoutine);
+        botRoutine = StartCoroutine(BotAnswerRoutine(turnId));
+    }
+
+    private IEnumerator BotAnswerRoutine(int turnId)
+    {
+        float maxWait = Mathf.Max(1.8f, Mathf.Min(5.2f, currentTimerMax * 0.5f));
+        float wait    = Random.Range(1.6f, maxWait);
+        yield return new WaitForSeconds(wait);
+
+        if (!PhotonNetwork.IsMasterClient) yield break;
+        if (phase != HPPhase.Playing || resolvingTurn || turnId != currentTurnId) yield break;
+        if (currentPlayerIndex < 0 || currentPlayerIndex >= maxPlayers) yield break;
+        HPPlayer bot = players[currentPlayerIndex];
+        if (bot == null || !bot.IsBot || !bot.Alive) yield break;
+
+        bool answerCorrectly = Random.value < 0.78f;
+        string botAnswer;
+        if (answerCorrectly)
+        {
+            botAnswer = HPQuestionSystem.FormatAnswer(currentAnswerValue);
+        }
+        else
+        {
+            double wrong = currentAnswerValue + (Random.value < 0.5f ? 1 : -1) * Random.Range(1, 5);
+            botAnswer = HPQuestionSystem.FormatAnswer(wrong);
+        }
+
+        ProcessAnswerAsMaster(bot, botAnswer, true);
+        botRoutine = null;
     }
 
     private void PrepareQuestion()
@@ -527,7 +633,11 @@ public class HPGameManager : MonoBehaviourPun
             if (senderIdx != currentPlayerIndex) return;
 
         HPPlayer player = players[currentPlayerIndex];
+        ProcessAnswerAsMaster(player, input, false);
+    }
 
+    private void ProcessAnswerAsMaster(HPPlayer player, string input, bool isBot)
+    {
         double parsed;
         if (!TryParseAnswer(input, out parsed)) return;
 
@@ -548,9 +658,16 @@ public class HPGameManager : MonoBehaviourPun
             if (currentExpression.HasValue && questionSystem != null)
             {
                 string[] ops = questionSystem.GenerateOperationOptions(turnCount, currentExpression);
-                // Envia opções de operação para o jogador que acertou
-                photonView.RPC(nameof(RPC_ShowOperationChoice), RpcTarget.All,
-                               currentPlayerIndex, ops, earnedCard);
+                if (isBot)
+                {
+                    StartCoroutine(BotPickOperationRoutine(currentTurnId, ops, earnedCard));
+                }
+                else
+                {
+                    // Envia opções de operação para o jogador que acertou
+                    photonView.RPC(nameof(RPC_ShowOperationChoice), RpcTarget.All,
+                                   currentPlayerIndex, ops, earnedCard);
+                }
             }
             else
             {
@@ -569,7 +686,36 @@ public class HPGameManager : MonoBehaviourPun
             }
             photonView.RPC(nameof(RPC_OnAnswerWrong), RpcTarget.All,
                            currentPlayerIndex, timerPenalty);
+
+            if (isBot && phase == HPPhase.Playing && !resolvingTurn && timerSystem != null && timerSystem.Remaining > 2.2f)
+                ScheduleBotAnswer(currentTurnId);
         }
+    }
+
+    private IEnumerator BotPickOperationRoutine(int turnId, string[] ops, bool earnedCard)
+    {
+        yield return new WaitForSeconds(0.85f);
+        if (!PhotonNetwork.IsMasterClient) yield break;
+        if (phase != HPPhase.Playing || turnId != currentTurnId) yield break;
+        if (questionSystem == null || ops == null || ops.Length == 0)
+        {
+            photonView.RPC(nameof(RPC_PassTurn), RpcTarget.All, 0.35f);
+            yield break;
+        }
+
+        string chosenOp = ops[Random.Range(0, ops.Length)];
+        currentExpression   = questionSystem.ApplyChosenOperation(currentExpression, chosenOp);
+        currentQuestionText = currentExpression.Text;
+        currentAnswerValue  = currentExpression.Value;
+
+        photonView.RPC(nameof(RPC_ApplyOperation), RpcTarget.All,
+                       currentQuestionText, currentExpression.Text,
+                       HPQuestionSystem.FormatAnswer(currentAnswerValue));
+
+        if (earnedCard && currentPlayerIndex >= 0 && currentPlayerIndex < maxPlayers && players[currentPlayerIndex] != null)
+            MasterGiveCard(players[currentPlayerIndex], currentPlayerIndex);
+
+        photonView.RPC(nameof(RPC_PassTurn), RpcTarget.All, 0.35f);
     }
 
     // ── Vida perdida ──────────────────────────────────────────────────────────
@@ -735,6 +881,7 @@ public class HPGameManager : MonoBehaviourPun
 
     private IEnumerator PassTurnRoutine(float delay)
     {
+        if (botRoutine != null) { StopCoroutine(botRoutine); botRoutine = null; }
         timerSystem?.StopTimer();
         UpdateCardButtons();
         yield return new WaitForSeconds(delay);
@@ -797,11 +944,12 @@ public class HPGameManager : MonoBehaviourPun
         currentAnswerValue      = 0;
         turnsWithoutLifeLoss    = 0;
         suddenDeathActive       = false;
-        currentTimerMax         = timerMax;
+        currentTimerMax         = GetConfiguredTurnTime();
         lobbyWaitTimer          = 0f;
         totalGameTime           = 0f;
         ClearPlayers();
         actorToPlayerIndex.Clear();
+        HPNetworkManager.Instance?.MarkGameReturnedToLobby();
 
         if (suddenDeathText != null) suddenDeathText.gameObject.SetActive(false);
         if (lastAnswerText  != null) lastAnswerText.text = "";
@@ -1295,8 +1443,6 @@ public class HPGameManager : MonoBehaviourPun
         cardChoicePlayer = player;
         cardView?.ShowChoice(player.Name, (HPCardType)cardA, (HPCardType)cardB, chosen =>
         {
-            photonView.RPC(nameof(RPC_GiveCard), RpcTarget.MasterClient,
-                           playerIndex, slot, (int)chosen);
             photonView.RPC(nameof(RPC_GiveCard), RpcTarget.All,
                            playerIndex, slot, (int)chosen);
             cardView?.HideChoice();
@@ -1380,6 +1526,27 @@ public class HPGameManager : MonoBehaviourPun
         return null;
     }
 
+    private bool IsNetworkBotSeat(int seatIndex)
+    {
+        if (HPNetworkManager.Instance != null)
+            return HPNetworkManager.Instance.IsBotSeat(seatIndex);
+        return false;
+    }
+
+    private int GetRoomMaxPlayers()
+    {
+        if (HPNetworkManager.Instance != null)
+            return HPNetworkManager.Instance.GetRoomMaxPlayers();
+        return maxPlayers;
+    }
+
+    private float GetConfiguredTurnTime()
+    {
+        if (HPNetworkManager.Instance != null)
+            return HPNetworkManager.Instance.GetConfiguredTurnTime(timerMax);
+        return timerMax;
+    }
+
     private void RequestNetworkSeat(int seatIndex)
     {
         if (HPNetworkManager.Instance != null)
@@ -1449,6 +1616,7 @@ public class HPGameManager : MonoBehaviourPun
     {
         if (cardChoiceAutoRoutine != null) { StopCoroutine(cardChoiceAutoRoutine); cardChoiceAutoRoutine = null; }
         if (turnRoutine           != null) { StopCoroutine(turnRoutine);           turnRoutine = null; }
+        if (botRoutine            != null) { StopCoroutine(botRoutine);            botRoutine = null; }
         if (shakeRoutine          != null) { StopCoroutine(shakeRoutine);          shakeRoutine = null; }
         if (passRoutine           != null) { StopCoroutine(passRoutine);           passRoutine = null; }
     }

@@ -1,4 +1,5 @@
 using UnityEngine;
+using UnityEngine.Events;
 using UnityEngine.UI;
 
 /// Gerencia a UI do lobby e o countdown de inicio.
@@ -7,6 +8,7 @@ public class HPLobbyView : MonoBehaviour
     [Header("Lobby")]
     [SerializeField] private GameObject lobbyRoot;
     [SerializeField] private Text lobbyText;
+    [SerializeField] private Button addBotButton;
 
     [Header("Countdown")]
     [SerializeField] private GameObject countdownRoot;
@@ -14,7 +16,26 @@ public class HPLobbyView : MonoBehaviour
 
     private void Awake()
     {
+        if (addBotButton == null)
+        {
+            GameObject go = GameObject.Find("AddBotButton");
+            if (go != null) addBotButton = go.GetComponent<Button>();
+        }
         HideAll();
+    }
+
+    public void BindAddBot(UnityAction onClick)
+    {
+        if (addBotButton == null) return;
+        addBotButton.onClick.RemoveAllListeners();
+        if (onClick != null) addBotButton.onClick.AddListener(onClick);
+    }
+
+    public void SetAddBotVisible(bool visible, bool interactable = true)
+    {
+        if (addBotButton == null) return;
+        addBotButton.gameObject.SetActive(visible);
+        addBotButton.interactable = visible && interactable;
     }
 
     public void ShowLobby(int playerCount, int maxPlayers, int countdownSeconds)
@@ -34,6 +55,7 @@ public class HPLobbyView : MonoBehaviour
     {
         if (lobbyRoot != null) lobbyRoot.SetActive(false);
         if (countdownRoot != null) countdownRoot.SetActive(true);
+        if (addBotButton != null) addBotButton.gameObject.SetActive(false);
 
         if (countdownText != null)
             countdownText.text = secondsRemaining > 0
@@ -45,5 +67,6 @@ public class HPLobbyView : MonoBehaviour
     {
         if (lobbyRoot != null) lobbyRoot.SetActive(false);
         if (countdownRoot != null) countdownRoot.SetActive(false);
+        if (addBotButton != null) addBotButton.gameObject.SetActive(false);
     }
 }

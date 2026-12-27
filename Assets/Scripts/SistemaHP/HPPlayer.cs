@@ -44,6 +44,7 @@ public class HPPlayer
 {
     public string Name;
     public bool IsLocal;
+    public bool IsBot;
     public int Lives = 3;
     public HPCardType HeldCard  = HPCardType.None;
     public HPCardType HeldCard2 = HPCardType.None;
