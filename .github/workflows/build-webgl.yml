@@ -1,0 +1,68 @@
+name: Build WebGL e Deploy (Coolify)
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: webgl-deploy
+  cancel-in-progress: true
+
+jobs:
+  build-and-publish:
+    name: Build Unity WebGL
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout do repositorio
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - name: Cache da pasta Library
+        uses: actions/cache@v4
+        with:
+          path: Library
+          key: Library-WebGL-${{ hashFiles('Assets/**', 'Packages/**', 'ProjectSettings/**') }}
+          restore-keys: |
+            Library-WebGL-
+
+      - name: Build Unity WebGL (GameCI)
+        uses: game-ci/unity-builder@v4
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        with:
+          unityVersion: 2022.3.22f1
+          targetPlatform: WebGL
+          buildsPath: build
+          buildName: WebGL
+
+      - name: Preparar arquivos para o Coolify
+        shell: bash
+        run: |
+          INDEX_PATH=$(find build -name "index.html" | head -n 1)
+          if [ -z "$INDEX_PATH" ]; then
+            echo "Erro: index.html nao encontrado dentro de build/"
+            exit 1
+          fi
+          OUT_DIR=$(dirname "$INDEX_PATH")
+          echo "OUT_DIR=$OUT_DIR" >> "$GITHUB_ENV"
+          cp Dockerfile nginx.conf "$OUT_DIR/"
+          ls -la "$OUT_DIR"
+
+      - name: Publicar na branch deploy-webgl
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_branch: deploy-webgl
+          publish_dir: ${{ env.OUT_DIR }}
+          force_orphan: true
+          commit_message: "deploy: WebGL build (${{ github.sha }})"
+
