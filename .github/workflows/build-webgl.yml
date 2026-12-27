@@ -52,17 +52,19 @@ jobs:
             echo "Erro: index.html nao encontrado dentro de build/"
             exit 1
           fi
-          OUT_DIR=$(dirname "$INDEX_PATH")
-          echo "OUT_DIR=$OUT_DIR" >> "$GITHUB_ENV"
-          cp Dockerfile nginx.conf "$OUT_DIR/"
-          ls -la "$OUT_DIR"
+          SRC_DIR=$(dirname "$INDEX_PATH")
+          rm -rf deploy
+          mkdir -p deploy
+          cp -r "$SRC_DIR"/. deploy/
+          cp Dockerfile nginx.conf deploy/
+          ls -la deploy
 
       - name: Publicar na branch deploy-webgl
         uses: peaceiris/actions-gh-pages@v4
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           publish_branch: deploy-webgl
-          publish_dir: ${{ env.OUT_DIR }}
+          publish_dir: deploy
           force_orphan: true
           commit_message: "deploy: WebGL build (${{ github.sha }})"
 
